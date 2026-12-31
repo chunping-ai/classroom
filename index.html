@@ -3051,8 +3051,48 @@
           { q: '你對今天的討論表現滿意嗎？', opts: [{ e: '💯', t: '非常滿意', c: 0 }, { e: '👍', t: '表現不錯', c: 0 }, { e: '💪', t: '下次會更好', c: 0 }] }
         ];
         let bank = JSON.parse(localStorage.getItem('ck_poll_bank') || 'null') || JSON.parse(JSON.stringify(defaultBank));
-        let qIdx = 0, blind = false, scale = 1, roomCode = 'C' + Math.floor(10000 + Math.random() * 89999);
+        let qIdx = 0, blind = false, scale = 1, roomCode = 'P' + Math.floor(10000 + Math.random() * 89999);
         const saveBank = () => localStorage.setItem('ck_poll_bank', JSON.stringify(bank));
+
+        // Firebase 即時投票連線（共用 rooms/{代碼} 路徑，符合方法 B 安全規則）
+        let fbPollRef = null;
+        let fbPollConnected = false;
+        const syncPollToFirebase = () => {
+          if (!fbPollRef) return;
+          const curQ = bank[qIdx] || bank[0];
+          try {
+            fbPollRef.child('pollMeta').set({
+              q: curQ.q,
+              qIdx,
+              opts: curQ.opts.map(o => ({ e: o.e || '🔹', t: o.t })),
+              blind,
+              updatedAt: Date.now()
+            });
+          } catch (e) {}
+        };
+        const bindFirebasePoll = () => {
+          try {
+            if (fbPollRef) { fbPollRef.off(); fbPollRef = null; }
+            if (!window.fbDb) return;
+            fbPollRef = window.fbDb.ref('rooms/' + roomCode);
+            syncPollToFirebase();
+            fbPollRef.child('votes').on('child_added', (snap) => {
+              const val = snap.val();
+              if (!val || typeof val.optIdx !== 'number') return;
+              const curQ = bank[qIdx] || bank[0];
+              if (val.qIdx !== qIdx) return;
+              if (curQ.opts[val.optIdx]) {
+                curQ.opts[val.optIdx].c++;
+                saveBank();
+                playTone(720, 'sine', 0.05, 0.12);
+                draw();
+              }
+            });
+            fbPollConnected = true;
+          } catch (err) {
+            fbPollConnected = false;
+          }
+        };
 
         const draw = () => {
           const cur = bank[qIdx] || bank[0];
@@ -3172,13 +3212,13 @@
             renderForm();
           };
 
-          el.querySelector('.pl-relink').onclick = () => { roomCode = 'C' + Math.floor(10000 + Math.random() * 89999); draw(); };
+          el.querySelector('.pl-relink').onclick = () => { roomCode = 'P' + Math.floor(10000 + Math.random() * 89999); bindFirebasePoll(); draw(); };
           el.querySelector('.pl-sm').onclick = () => { scale = Math.max(0.8, scale - 0.1); draw(); };
           el.querySelector('.pl-md').onclick = () => { scale = 1; draw(); };
           el.querySelector('.pl-lg').onclick = () => { scale = Math.min(1.4, scale + 0.1); draw(); };
-          el.querySelector('.pl-prev').onclick = () => { qIdx = (qIdx - 1 + bank.length) % bank.length; draw(); };
-          el.querySelector('.pl-next').onclick = () => { qIdx = (qIdx + 1) % bank.length; draw(); };
-          el.querySelector('.pl-qinp').onchange = (e) => { cur.q = e.target.value; saveBank(); };
+          el.querySelector('.pl-prev').onclick = () => { qIdx = (qIdx - 1 + bank.length) % bank.length; if (fbPollRef) fbPollRef.child('votes').remove(); syncPollToFirebase(); draw(); };
+          el.querySelector('.pl-next').onclick = () => { qIdx = (qIdx + 1) % bank.length; if (fbPollRef) fbPollRef.child('votes').remove(); syncPollToFirebase(); draw(); };
+          el.querySelector('.pl-qinp').onchange = (e) => { cur.q = e.target.value; saveBank(); syncPollToFirebase(); };
           el.querySelector('.pl-editq').onclick = () => openEditModal(false);
           el.querySelector('.pl-addq').onclick = () => openEditModal(true);
 
@@ -3281,22 +3321,23 @@
             };
           };
           el.querySelectorAll('.pl-vote').forEach(b => b.onclick = () => { cur.opts[Number(b.dataset.i)].c++; saveBank(); playTone(700, 'sine', 0.06); draw(); });
-          el.querySelector('.pl-blind').onclick = () => { blind = !blind; if (!blind) playAlarm('soft'); draw(); };
-          el.querySelector('.pl-rst').onclick = () => { cur.opts.forEach(o => o.c = 0); saveBank(); draw(); };
+          el.querySelector('.pl-blind').onclick = () => { blind = !blind; if (!blind) playAlarm('soft'); syncPollToFirebase(); draw(); };
+          el.querySelector('.pl-rst').onclick = () => { cur.opts.forEach(o => o.c = 0); saveBank(); if (fbPollRef) fbPollRef.child('votes').remove(); draw(); };
           el.querySelector('.pl-qr').onclick = () => {
             const m = document.createElement('div');
             m.className = 'modal-backdrop open'; m.style.zIndex = 2600;
             m.innerHTML = `<div class="modal-box text-center" style="max-width:360px;">
               <div class="flex items-center justify-between mb-2"><span class="font-black text-slate-800">📱 學生掃碼投票</span><button class="win-ctrl-btn qr-close"><i class="fa-solid fa-xmark"></i></button></div>
-              <div class="text-xs font-bold text-slate-500 mb-2">教室代碼：<b class="text-blue-600">${roomCode}</b></div>
+              <div class="text-xs font-bold text-slate-500 mb-2">投票代碼：<b class="text-blue-600">${roomCode}</b></div>
               <div class="qr-target inline-flex p-3 bg-white border-2 border-slate-200 rounded-2xl mb-3"></div>
-              <div class="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-2">純本機版掃碼介面已就緒，待日後串接 Firebase 即時資料庫即可跨裝置投票！</div>
+              <div class="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-2">${fbPollConnected ? '✅ Firebase 即時投票連線已啟用！學生掃碼即可點擊選項即時投票。' : '目前為本機離線模式，請確認網路連線後重新開啟投票視窗。'}</div>
             </div>`;
             document.body.appendChild(m);
             m.querySelector('.qr-close').onclick = () => m.remove();
             m.onclick = (e) => { if (e.target === m) m.remove(); };
             if (window.QRCode) new QRCode(m.querySelector('.qr-target'), { text: `${location.origin}${location.pathname}#poll=${roomCode}`, width: 170, height: 170 });
           };
+          if (!fbPollRef) bindFirebasePoll();
         };
         draw();
       } else if (type === 'image-viewer') {
@@ -4236,6 +4277,68 @@
           btn.style.transform = 'scale(0.95)';
           setTimeout(() => { btn.style.transform = 'scale(1)'; }, 120);
         };
+        return;
+      }
+
+      // 偵測網址是否為學生掃碼投票模式 (#poll=P12345)
+      const pollMatch = (location.hash || '').match(/poll=([A-Za-z0-9]+)/);
+      if (pollMatch && window.fbDb) {
+        const code = pollMatch[1];
+        document.body.innerHTML = `
+          <div style="min-height:100vh;width:100vw;background:linear-gradient(135deg,#eff6ff 0%,#dbeafe 100%);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:20px;box-sizing:border-box;font-family:'Microsoft JhengHei',sans-serif;">
+            <div style="width:100%;max-width:440px;background:#fff;border-radius:28px;padding:24px;box-shadow:0 16px 40px rgba(37,99,235,0.16);border:2px solid #bfdbfe;text-align:center;">
+              <div style="font-size:14px;font-weight:800;color:#2563eb;margin-bottom:4px;">📊 課堂即時投票連線中</div>
+              <div style="font-size:20px;font-weight:900;color:#1e293b;margin-bottom:14px;">代碼：<span style="color:#2563eb;">${code}</span></div>
+              <div id="poll-stu-q" style="padding:12px 14px;border-radius:16px;background:#f0f9ff;color:#0c4a6e;font-weight:900;font-size:18px;margin-bottom:16px;">⏳ 正在同步老師的投票題目...</div>
+              <div id="poll-stu-opts" style="display:flex;flex-direction:column;gap:12px;"></div>
+              <div id="poll-stu-msg" style="margin-top:16px;font-size:14px;font-weight:800;color:#64748b;">點擊上方選項即可送出投票</div>
+            </div>
+          </div>`;
+        const ref = window.fbDb.ref('rooms/' + code);
+        const qEl = document.getElementById('poll-stu-q');
+        const optsEl = document.getElementById('poll-stu-opts');
+        const msgEl = document.getElementById('poll-stu-msg');
+        let lastQIdx = -1;
+        let hasVoted = false;
+
+        ref.child('pollMeta').on('value', (snap) => {
+          const meta = snap.val();
+          if (!meta || !meta.q || !Array.isArray(meta.opts)) {
+            qEl.textContent = '⏳ 等待老師開啟題目...';
+            optsEl.innerHTML = '';
+            return;
+          }
+          if (meta.qIdx !== lastQIdx) {
+            lastQIdx = meta.qIdx;
+            hasVoted = false;
+            msgEl.textContent = '點擊上方選項即可送出投票';
+            msgEl.style.color = '#64748b';
+          }
+          qEl.textContent = meta.q;
+          optsEl.innerHTML = meta.opts.map((o, idx) => `
+            <button data-idx="${idx}" style="width:100%;padding:16px 18px;border-radius:18px;background:${hasVoted ? '#f1f5f9' : '#2563eb'};color:${hasVoted ? '#64748b' : '#fff'};font-size:18px;font-weight:900;border:none;box-shadow:${hasVoted ? 'none' : '0 8px 18px rgba(37,99,235,0.28)'};cursor:${hasVoted ? 'default' : 'pointer'};display:flex;align-items:center;justify-content:center;gap:10px;" ${hasVoted ? 'disabled' : ''}>
+              <span style="font-size:24px;">${o.e || '🔹'}</span><span>${o.t}</span>
+            </button>`).join('');
+          if (!hasVoted) {
+            optsEl.querySelectorAll('button').forEach(btn => {
+              btn.onclick = () => {
+                if (hasVoted) return;
+                const optIdx = Number(btn.dataset.idx);
+                hasVoted = true;
+                ref.child('votes').push({ qIdx: meta.qIdx, optIdx, ts: Date.now() });
+                msgEl.textContent = `✅ 投票成功！您已投給「${meta.opts[optIdx].t}」`;
+                msgEl.style.color = '#16a34a';
+                optsEl.querySelectorAll('button').forEach(b => {
+                  b.disabled = true;
+                  b.style.background = '#f1f5f9';
+                  b.style.color = '#64748b';
+                  b.style.boxShadow = 'none';
+                  b.style.cursor = 'default';
+                });
+              };
+            });
+          }
+        });
         return;
       }
 
