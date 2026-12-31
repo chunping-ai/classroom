@@ -3051,7 +3051,7 @@
           { q: '你對今天的討論表現滿意嗎？', opts: [{ e: '💯', t: '非常滿意', c: 0 }, { e: '👍', t: '表現不錯', c: 0 }, { e: '💪', t: '下次會更好', c: 0 }] }
         ];
         let bank = JSON.parse(localStorage.getItem('ck_poll_bank') || 'null') || JSON.parse(JSON.stringify(defaultBank));
-        let qIdx = 0, blind = false, scale = 1, roomCode = 'P' + Math.floor(10000 + Math.random() * 89999);
+        let qIdx = 0, blind = false, isOpen = false, scale = 1, roomCode = 'P' + Math.floor(10000 + Math.random() * 89999);
         const saveBank = () => localStorage.setItem('ck_poll_bank', JSON.stringify(bank));
 
         // Firebase 即時投票連線（共用 rooms/{代碼} 路徑，符合方法 B 安全規則）
@@ -3066,6 +3066,7 @@
               qIdx,
               opts: curQ.opts.map(o => ({ e: o.e || '🔹', t: o.t })),
               blind,
+              isOpen,
               updatedAt: Date.now()
             });
           } catch (e) {}
@@ -3079,6 +3080,7 @@
             fbPollRef.child('votes').on('child_added', (snap) => {
               const val = snap.val();
               if (!val || typeof val.optIdx !== 'number') return;
+              if (!isOpen) return;
               const curQ = bank[qIdx] || bank[0];
               if (val.qIdx !== qIdx) return;
               if (curQ.opts[val.optIdx]) {
@@ -3135,6 +3137,9 @@
               }).join('')}
             </div>
             <div class="flex gap-2 shrink-0">
+              <button class="pl-open-toggle px-3.5 py-2 rounded-full font-black text-xs transition ${isOpen ? 'bg-red-500 hover:bg-red-600 text-white' : 'bg-emerald-500 hover:bg-emerald-600 text-white'}">
+                ${isOpen ? '🔒 鎖定投票' : '🟢 發布開放'}
+              </button>
               <button class="pl-qr flex-1 py-2 rounded-full bg-blue-600 hover:bg-blue-700 text-white font-black text-xs"><i class="fa-solid fa-qrcode mr-1"></i>學生手機掃碼投票</button>
               <button class="pl-blind px-3.5 py-2 rounded-full border font-extrabold text-xs ${blind ? 'bg-slate-800 text-white border-slate-800' : 'bg-white text-slate-700 border-slate-300'}">${blind ? '👁 開票' : '🙈 盲投'}</button>
               <button class="pl-rst px-3.5 py-2 rounded-full bg-white border border-slate-300 text-slate-700 font-bold text-xs">重置票數</button>
@@ -3321,6 +3326,13 @@
             };
           };
           el.querySelectorAll('.pl-vote').forEach(b => b.onclick = () => { cur.opts[Number(b.dataset.i)].c++; saveBank(); playTone(700, 'sine', 0.06); draw(); });
+          el.querySelector('.pl-open-toggle').onclick = () => {
+            isOpen = !isOpen;
+            playTone(isOpen ? 880 : 440, 'sine', 0.1, 0.15);
+            syncPollToFirebase();
+            draw();
+            showToast(isOpen ? '🟢 已開放學生平板投票！' : '🔒 已鎖定投票，暫停接收新票');
+          };
           el.querySelector('.pl-blind').onclick = () => { blind = !blind; if (!blind) playAlarm('soft'); syncPollToFirebase(); draw(); };
           el.querySelector('.pl-rst').onclick = () => { cur.opts.forEach(o => o.c = 0); saveBank(); if (fbPollRef) fbPollRef.child('votes').remove(); draw(); };
           el.querySelector('.pl-qr').onclick = () => {
@@ -4314,12 +4326,21 @@
             msgEl.textContent = '點擊上方選項即可送出投票';
             msgEl.style.color = '#64748b';
           }
+          const isOpen = meta.isOpen !== false;
           qEl.textContent = meta.q;
+          if (!isOpen && !hasVoted) {
+            msgEl.textContent = '🔒 老師目前鎖定投票中，請等待開放...';
+            msgEl.style.color = '#d97706';
+          } else if (isOpen && !hasVoted) {
+            msgEl.textContent = '🟢 投票開放中！請點擊上方選項送出';
+            msgEl.style.color = '#16a34a';
+          }
+          const lockedOrVoted = hasVoted || !isOpen;
           optsEl.innerHTML = meta.opts.map((o, idx) => `
-            <button data-idx="${idx}" style="width:100%;padding:16px 18px;border-radius:18px;background:${hasVoted ? '#f1f5f9' : '#2563eb'};color:${hasVoted ? '#64748b' : '#fff'};font-size:18px;font-weight:900;border:none;box-shadow:${hasVoted ? 'none' : '0 8px 18px rgba(37,99,235,0.28)'};cursor:${hasVoted ? 'default' : 'pointer'};display:flex;align-items:center;justify-content:center;gap:10px;" ${hasVoted ? 'disabled' : ''}>
+            <button data-idx="${idx}" style="width:100%;padding:16px 18px;border-radius:18px;background:${lockedOrVoted ? '#f1f5f9' : '#2563eb'};color:${lockedOrVoted ? '#64748b' : '#fff'};font-size:18px;font-weight:900;border:none;box-shadow:${lockedOrVoted ? 'none' : '0 8px 18px rgba(37,99,235,0.28)'};cursor:${lockedOrVoted ? 'default' : 'pointer'};display:flex;align-items:center;justify-content:center;gap:10px;" ${lockedOrVoted ? 'disabled' : ''}>
               <span style="font-size:24px;">${o.e || '🔹'}</span><span>${o.t}</span>
             </button>`).join('');
-          if (!hasVoted) {
+          if (!lockedOrVoted) {
             optsEl.querySelectorAll('button').forEach(btn => {
               btn.onclick = () => {
                 if (hasVoted) return;
